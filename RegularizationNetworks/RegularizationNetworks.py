@@ -29,7 +29,7 @@ def main():
 
     plot_scale = 2
     plot_num = 100
-    x_min, x_max = np.min(x), np.max(x)
+    x_min, x_max = min(-1, np.min(x)), max(1, np.max(x))
 
     xf = np.linspace(x_min * plot_scale, x_max * plot_scale, plot_num)
     yf = np.linspace(x_min * plot_scale, x_max * plot_scale, plot_num)
