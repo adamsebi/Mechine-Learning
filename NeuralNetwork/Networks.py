@@ -11,11 +11,12 @@ import matplotlib.cm as cm
 
 from config import *
 from Layers import *
-from Util import ProgressBar, Timing, get_line_info
+from Optimizers import OptFactory
+from Util import ProgressBar, get_line_info
 
 np.random.seed(142857)  # for reproducibility
 
-""" To do: verbose """
+# TODO: verbose
 
 
 # Neural Network
@@ -28,7 +29,7 @@ class NN:
         self._layers, self._weights, self._bias = [], [], []
         self._layer_names, self._layer_shapes, self._layer_params = [], [], []
         self._lr, self._epoch, self._regularization_param = 0, 0, 0
-        self._optimizer, self._optimizer_name, self._optimizer_params = None, "", []
+        self._w_optimizer, self._b_optimizer, self._optimizer_name = None, None, ""
         self._data_size = 0
 
         self._whether_apply_bias = False
@@ -43,44 +44,20 @@ class NN:
         self._x_min, self._x_max = 0, 0
         self._y_min, self._y_max = 0, 0
 
-        # Sets & Dictionaries
+        self._layer_factory = LayerFactory()
+        self._optimizer_factory = OptFactory()
 
         self._available_metrics = {
             "acc": NN._acc, "_acc": NN._acc,
             "f1": NN._f1_score, "_f1_score": NN._f1_score
         }
-        self._available_root_layers = {
-            "Tanh": Tanh, "Sigmoid": Sigmoid,
-            "ELU": ELU, "ReLU": ReLU, "Softplus": Softplus,
-            "Softmax": Softmax,
-            "Identical": Identical
-        }
-        self._available_sub_layers = {
-            "Dropout", "MSE", "Cross Entropy", "Log Likelihood"
-        }
-        self._available_cost_functions = {
-            "MSE", "Cross Entropy", "Log Likelihood"
-        }
-        self._available_special_layers = {
-            "Dropout": Dropout
-        }
-        self._available_optimizers = {
-            "SGD": self._sgd,
-            "NAG": self._nag,
-            "Adam": self._adam,
-            "Momentum": self._momentum,
-            "RMSProp": self._rmsprop,
-            "CF0910": self._cf0910,
-        }
-        self._special_layer_default_params = {
-            "Dropout": 0.5
-        }
 
+    @NNTiming.timeit(level=4, prefix="[Initialize] ")
     def initialize(self):
         self._layers, self._weights, self._bias = [], [], []
         self._layer_names, self._layer_shapes, self._layer_params = [], [], []
         self._lr, self._epoch, self._regularization_param = 0, 0, 0
-        self._optimizer, self._optimizer_name, self._optimizer_params = None, "", []
+        self._w_optimizer, self._b_optimizer, self._optimizer_name = None, None, ""
         self._data_size = 0
 
         self._whether_apply_bias = False
@@ -95,6 +72,7 @@ class NN:
         self._x_min, self._x_max = 0, 0
         self._y_min, self._y_max = 0, 0
 
+    @NNTiming.timeit(level=4, prefix="[API] ")
     def feed_timing(self, timing):
         if isinstance(timing, Timing):
             self.NNTiming = timing
@@ -140,13 +118,23 @@ class NN:
         self.layer_params = value
 
     @property
+    def layer_special_params(self):
+        return [layer.special_params for layer in self._layers]
+
+    @layer_special_params.setter
+    def layer_special_params(self, value):
+        for layer, sp_param in zip(self._layers, value):
+            if sp_param is not None:
+                layer.set_special_params(sp_param)
+
+    @property
     def optimizer(self):
         return self._optimizer_name
 
     @optimizer.setter
     def optimizer(self, value):
         try:
-            self._optimizer, self._optimizer_name = self._available_optimizers[value], value
+            self._optimizer_name = value
         except KeyError:
             raise BuildNetworkError("Invalid Optimizer '{}' provided".format(value))
 
@@ -187,36 +175,36 @@ class NN:
         return x, y
 
     @NNTiming.timeit(level=4)
-    def _add_weight(self, shape):
-        self._weights.append(2 * np.random.random(shape) - 1)
-        self._bias.append(np.zeros((1, shape[1])))
+    def _add_weight(self, shape, conv_channel=None, fc_shape=None):
+        if fc_shape is not None:
+            self._weights.append(2 * np.random.random((fc_shape, shape[1])) - 1)
+            self._bias.append(np.zeros((1, shape[1])))
+        elif conv_channel is not None:
+            if len(shape[1]) <= 2:
+                self._weights.append(2 * np.random.random((conv_channel, conv_channel, shape[1][0], shape[1][1])) - 1)
+            else:
+                self._weights.append(2 * np.random.random((shape[1][0], conv_channel, shape[1][1], shape[1][2])) - 1)
+            self._bias.append(np.zeros((1, shape[1][0])))
+        else:
+            self._weights.append(2 * np.random.random(shape) - 1)
+            self._bias.append(np.zeros((1, shape[1])))
 
     @NNTiming.timeit(level=4)
-    def _add_layer(self, layer, *args):
+    def _add_layer(self, layer, *args, **kwargs):
+        if not self._layers and isinstance(layer, str):
+            _layer = self._layer_factory.handle_str_main_layers(layer, *args, **kwargs)
+            if _layer:
+                self.add(_layer); return
         _parent = self._layers[-1]
-        special_param = None
         if isinstance(_parent, CostLayer):
             raise BuildLayerError("Adding layer after CostLayer is not permitted")
         if isinstance(layer, str):
-            if layer not in self._available_sub_layers:
-                raise BuildLayerError("Invalid SubLayer '{}' provided".format(layer))
-            _current, _next = _parent.shape[1], self._current_dimension
-            if layer in self._available_cost_functions:
-                layer = CostLayer((_current, _next), _parent, layer)
-            else:
-                if args:
-                    if layer == "Dropout":
-                        try:
-                            prob = float(args[0])
-                            special_param = prob
-                            layer = Dropout((_current, _next), _parent, prob)
-                        except ValueError as err:
-                            raise BuildLayerError("Invalid parameter for Dropout: '{}'".format(err))
-                        except BuildLayerError as err:
-                            raise BuildLayerError("Invalid parameter for Dropout: {}".format(err))
-                else:
-                    special_param = self._special_layer_default_params[layer]
-                    layer = self._available_special_layers[layer]((_current, _next), _parent)
+            layer, shape = self._layer_factory.get_layer_by_name(
+                layer, _parent, self._current_dimension, *args, **kwargs
+            )
+            if shape is None:
+                self.add(layer); return
+            _current, _next = shape
         else:
             _current, _next = args
         if isinstance(layer, SubLayer):
@@ -224,20 +212,35 @@ class NN:
                 raise BuildLayerError("Output shape should be identical with input shape "
                                       "if chosen SubLayer is not a CostLayer")
             _parent.child = layer
+            layer.is_sub_layer = True
             layer.root = layer.root
             layer.root.last_sub_layer = layer
             if isinstance(layer, CostLayer):
                 layer.root.is_last_root = True
             self.parent = _parent
             self._layers.append(layer)
-            self._weights.append(np.eye(_current))
-            self._bias.append(np.zeros((1, _current)))
+            if not isinstance(layer, ConvLayer):
+                self._weights.append(np.eye(_current))
+                self._bias.append(np.zeros((1, _current)))
+            else:
+                self._weights.append(np.array([0]))
+                self._bias.append(np.array([0]))
             self._current_dimension = _next
         else:
+            fc_shape, conv_channel, last_layer = None, None, self._layers[-1]
+            if isinstance(last_layer, ConvLayer):
+                if isinstance(layer, ConvLayer):
+                    conv_channel = last_layer.n_filters
+                    _current = (conv_channel, last_layer.out_h, last_layer.out_w)
+                    layer.feed_shape((_current, _next))
+                else:
+                    layer.is_fc = True
+                    last_layer.is_fc_base = True
+                    fc_shape = last_layer.out_h * last_layer.out_w * last_layer.n_filters
             self._layers.append(layer)
-            self._add_weight((_current, _next))
+            self._add_weight((_current, _next), conv_channel, fc_shape)
             self._current_dimension = _next
-        self._update_layer_information(special_param)
+        self._update_layer_information(layer)
 
     @NNTiming.timeit(level=4)
     def _add_cost_layer(self):
@@ -253,11 +256,8 @@ class NN:
             self.add(self._cost_layer)
 
     @NNTiming.timeit(level=4)
-    def _update_layer_information(self, *args):
-        if len(args) == 1:
-            self._layer_params.append(*args)
-        else:
-            self._layer_params.append(args)
+    def _update_layer_information(self, layer):
+        self._layer_params.append(layer.params)
 
     @NNTiming.timeit(level=4)
     def _get_accuracy(self, x, y):
@@ -313,121 +313,38 @@ class NN:
         fn = np.sum(y_true * (1 - y_pred))
         return 2 * tp / (2 * tp + fn + fp)
 
-    # Optimizers
+    # Optimizing Process
 
     @NNTiming.timeit(level=4)
     def _init_optimizer(self):
-        name = self._optimizer_name
-        if name == "SGD":
-            return
-        if name == "NAG":
-            self._optimizer_params = [
-                [np.zeros(weight.shape) for weight in self._weights],
-                [np.zeros(bias.shape) for bias in self._bias],
-                0.5, 0.499 / self._epoch, 0
-            ]
-        elif name == "Adam":
-            self._optimizer_params = [
-                [np.zeros(weight.shape) for weight in self._weights],
-                [np.zeros(weight.shape) for weight in self._weights],
-                [np.zeros(bias.shape) for bias in self._bias],
-                [np.zeros(bias.shape) for bias in self._bias],
-                0.9, 0.999, 10 ** -8
-            ]
-        elif name == "Momentum":
-            self._optimizer_params = [
-                [np.zeros(weight.shape) for weight in self._weights],
-                [np.zeros(bias.shape) for bias in self._bias],
-                0.5, 0.499 / self._epoch, 0
-            ]
-        elif name == "RMSProp":
-            self._optimizer_params = [
-                [np.zeros(weight.shape) for weight in self._weights],
-                [np.zeros(bias.shape) for bias in self._bias],
-                0.9, 10 ** -8
-            ]
-        elif name == "CF0910":
-            self._optimizer_params = [
-                [np.zeros(weight.shape) for weight in self._weights],
-                0.5, -4 * 0.49 / self._epoch ** 2, 0.49 * 4 / self._epoch, 0
-            ]
+        if not isinstance(self._w_optimizer, Optimizers):
+            self._w_optimizer = self._optimizer_factory.get_optimizer_by_name(
+                self._w_optimizer, self._weights, self.NNTiming, self._lr, self._epoch)
+        if not isinstance(self._b_optimizer, Optimizers):
+            self._b_optimizer = self._optimizer_factory.get_optimizer_by_name(
+                self._b_optimizer, self._bias, self.NNTiming, self._lr, self._epoch)
+        if self._w_optimizer.name != self._b_optimizer.name:
+            self._optimizer_name = None
+        else:
+            self._optimizer_name = self._w_optimizer.name
 
     @NNTiming.timeit(level=1)
-    def _update_optimizer(self, name):
-        if name == "NAG" or name == "Momentum":
-            self._optimizer_params[2] = 0.5 + self._optimizer_params[3] * self._optimizer_params[4]
-            self._optimizer_params[4] += 1
-        elif name == "CF0910":
-            x = self._optimizer_params[4]
-            self._optimizer_params[1] = 0.5 + self._optimizer_params[2] * x ** 2 + self._optimizer_params[3] * x
-            self._optimizer_params[4] += 1
-
-    @NNTiming.timeit(level=1)
-    def _sgd(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        self._weights[i] += self._lr * _activation.T.dot(_delta)
-        if self._whether_apply_bias:
-            self._bias[i] += np.sum(_delta, axis=0, keepdims=True) * self._lr
-
-    @NNTiming.timeit(level=1)
-    def _nag(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        velocity, momentum = self._optimizer_params[0], self._optimizer_params[2]
-        dw = self._lr * _activation.T.dot(_delta)
-        velocity[i] = momentum * velocity[i] + dw
-        self._weights[i] += velocity[i] * momentum + dw
-        if self._whether_apply_bias:
-            velocity = self._optimizer_params[1]
-            db = self._lr * np.sum(_delta, axis=0, keepdims=True)
-            velocity[i] = momentum * velocity[i] + db
-            self._bias[i] += velocity[i] * momentum + db
-
-    @NNTiming.timeit(level=1)
-    def _adam(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        dx = _activation.T.dot(_delta)
-        beta1, beta2, eps = self._optimizer_params[4:]
-        self._optimizer_params[0][i] = self._optimizer_params[0][i] * beta1 + (1 - beta1) * dx
-        self._optimizer_params[1][i] = self._optimizer_params[1][i] * beta2 + (1 - beta2) * (dx ** 2)
-        self._weights[i] += self._lr * self._optimizer_params[0][i] / (np.sqrt(self._optimizer_params[1][i] + eps))
-        if self._whether_apply_bias:
-            db = np.sum(_delta, axis=0, keepdims=True)
-            self._optimizer_params[2][i] = self._optimizer_params[2][i] * beta1 + (1 - beta1) * db
-            self._optimizer_params[3][i] = self._optimizer_params[3][i] * beta2 + (1 - beta2) * (db ** 2)
-            self._bias[i] += self._lr * self._optimizer_params[2][i] / (np.sqrt(self._optimizer_params[3][i] + eps))
-
-    @NNTiming.timeit(level=1)
-    def _momentum(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        velocity, momentum = self._optimizer_params[0], self._optimizer_params[2]
-        velocity[i] = velocity[i] * momentum + self._lr * _activation.T.dot(_delta)
-        self._weights[i] += velocity[i]
-        if self._whether_apply_bias:
-            velocity = self._optimizer_params[1]
-            velocity[i] = velocity[i] * momentum + self._lr * np.sum(_delta, axis=0, keepdims=True)
-            self._bias[i] += velocity[i]
-
-    @NNTiming.timeit(level=1)
-    def _rmsprop(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        dw = _activation.T.dot(_delta)
-        decay_rate, eps = self._optimizer_params[2:]
-        self._optimizer_params[0][i] = self._optimizer_params[0][i] * decay_rate + (1 - decay_rate) * dw ** 2
-        self._weights[i] += self._lr * dw / (np.sqrt(self._optimizer_params[0][i] + eps))
-        if self._whether_apply_bias:
-            db = np.sum(_delta, axis=0, keepdims=True)
-            self._optimizer_params[1][i] = self._optimizer_params[1][i] * decay_rate + (1 - decay_rate) * db ** 2
-            self._bias[i] += self._lr * db / (np.sqrt(self._optimizer_params[1][i] + eps))
-
-    @NNTiming.timeit(level=1)
-    def _cf0910(self, i, _activation, _delta):
-        self._weights[i] *= self._regularization_param
-        velocity, momentum = self._optimizer_params[0], self._optimizer_params[1]
-        dw = self._lr * _activation.T.dot(_delta)
-        velocity[i] = momentum * velocity[i] + dw
-        self._weights[i] += velocity[i] * momentum + dw
-        if self._whether_apply_bias:
-            self._bias[i] += self._lr * np.sum(_delta, axis=0, keepdims=True)
+    def _opt(self, i, _activation, _delta):
+        if not isinstance(self._layers[i], ConvLayer):
+            self._weights[i] *= self._regularization_param
+            self._weights[i] += self._w_optimizer.run(
+                i, _activation.reshape(_activation.shape[0], -1).T.dot(_delta)
+            )
+            if self._whether_apply_bias:
+                self._bias[i] += self._b_optimizer.run(
+                    i, np.sum(_delta, axis=0, keepdims=True)
+                )
+        else:
+            self._weights[i] *= self._regularization_param
+            if _delta[1] is not None:
+                self._weights[i] += self._w_optimizer.run(i, _delta[1])
+            if self._whether_apply_bias and _delta[2] is not None:
+                self._bias[i] += self._b_optimizer.run(i, _delta[2])
 
     # API
 
@@ -436,9 +353,10 @@ class NN:
         self._feed_data(x, y)
 
     @NNTiming.timeit(level=4, prefix="[API] ")
-    def add(self, layer, *args):
+    def add(self, layer, *args, **kwargs):
         if isinstance(layer, str):
-            self._add_layer(layer, *args)
+            # noinspection PyTypeChecker
+            self._add_layer(layer, *args, **kwargs)
         else:
             if not isinstance(layer, Layer):
                 raise BuildLayerError("Invalid Layer provided (should be subclass of Layer)")
@@ -450,8 +368,11 @@ class NN:
                         2, len(layer.shape)
                     ))
                 self._layers, self._current_dimension = [layer], layer.shape[1]
-                self._update_layer_information(None)
-                self._add_weight(layer.shape)
+                self._update_layer_information(layer)
+                if isinstance(layer, ConvLayer):
+                    self._add_weight(layer.shape, layer.n_channels)
+                else:
+                    self._add_weight(layer.shape)
             else:
                 if len(layer.shape) > 2:
                     raise BuildLayerError("Invalid Layer provided (shape should be {}, {} found)".format(
@@ -464,7 +385,7 @@ class NN:
                             raise BuildLayerError("Invalid SubLayer provided (shape[1] should be {}, {} found)".format(
                                 self._current_dimension, _next
                             ))
-                    elif _current != self._current_dimension:
+                    elif not isinstance(layer, ConvLayer) and _current != self._current_dimension:
                         raise BuildLayerError("Invalid Layer provided (shape[0] should be {}, {} found)".format(
                             self._current_dimension, _current
                         ))
@@ -481,11 +402,8 @@ class NN:
     def build(self, units="build"):
         if isinstance(units, str):
             if units == "build":
-                for name, shape, param in zip(self._layer_names, self._layer_shapes, self._layer_params):
-                    try:
-                        self.add(self._available_root_layers[name](shape))
-                    except KeyError:
-                        self.add(name, param)
+                for name, param in zip(self._layer_names, self._layer_params):
+                    self._add_layer(name, *param)
                 self._add_cost_layer()
             else:
                 raise NotImplementedError("Invalid param '{}' provided to 'build' method".format(units))
@@ -512,12 +430,17 @@ class NN:
                 self._add_cost_layer()
             rs = (
                 "Input  :  {:<10s} - {}\n".format("Dimension", self._layers[0].shape[0]) +
-                "\n".join(["Layer  :  {:<10s} - {}".format(
-                    _layer.name, _layer.shape[1]
-                ) if _layer.name not in self._available_sub_layers else "Layer  :  {:<10s} - {} {}".format(
-                    _layer.name, _layer.shape[1], _layer.description
-                ) for _layer in self._layers[:-1]]) +
-                "\nCost   :  {:<10s}".format(self._cost_layer)
+                "\n".join([
+                    "Layer  :  {:<10s} - {} {}".format(
+                        _layer.name, _layer.shape[1], _layer.description
+                    ) if isinstance(_layer, SubLayer) else
+                    "Layer  :  {:<10s} - {:<14s} - strides: {:2d} - padding: {:2d} - out: {}".format(
+                        _layer.name, str(_layer.shape[1]), _layer.stride, _layer.padding,
+                        (_layer.n_filters, _layer.out_h, _layer.out_w)
+                    ) if isinstance(_layer, ConvLayer) else "Layer  :  {:<10s} - {}".format(
+                        _layer.name, _layer.shape[1]
+                    ) for _layer in self._layers[:-1]
+                ]) + "\nCost   :  {:<10s}".format(self._cost_layer)
             )
         print("=" * 30 + "\n" + "Structure\n" + "-" * 30 + "\n" + rs + "\n" + "-" * 30 + "\n")
 
@@ -557,30 +480,32 @@ class NN:
 
     @NNTiming.timeit(level=1, prefix="[API] ")
     def fit(self,
-            x=None, y=None, optimizer=None, batch_size=512, record_period=1,
+            x=None, y=None, batch_size=512, record_period=1,
+            optimizer=None, w_optimizer=None, b_optimizer=None,
             lr=0.01, lb=0.01, epoch=20, apply_bias=True,
-            show_loss=False, train_only=False,
-            metrics=None, do_log=False, print_log=False, debug=False,
+            show_loss=False, train_only=False, metrics=None, do_log=False, print_log=False, debug=False,
             visualize=False, visualize_setting=None,
             draw_weights=False, draw_network=False, draw_detailed_network=False,
-            draw_img_network=False, img_shape=None,
-            weight_average=None):
+            draw_img_network=False, img_shape=None, weight_average=None):
 
         if draw_img_network and img_shape is None:
             raise BuildNetworkError("Please provide image's shape to draw_img_network")
 
         x, y = self._feed_data(x, y)
         self._lr, self._epoch = lr, epoch
-        if self._optimizer is None:
-            if optimizer is None:
-                self._optimizer = self._rmsprop
-                self._optimizer_name = "RMSProp"
-            elif optimizer not in self._available_optimizers:
-                raise BuildNetworkError("Invalid Optimizer '{}' found".format(optimizer))
+        if not self._w_optimizer or not self._b_optimizer:
+            if not self._optimizer_name:
+                if optimizer is None:
+                    optimizer = "Adam"
+                self._w_optimizer = optimizer if w_optimizer is None else w_optimizer
+                self._b_optimizer = optimizer if b_optimizer is None else b_optimizer
             else:
-                self._optimizer = self._available_optimizers[optimizer]
-                self._optimizer_name = optimizer
+                if not self._w_optimizer:
+                    self._w_optimizer = self._optimizer_name
+                if not self._b_optimizer:
+                    self._b_optimizer = self._optimizer_name
         self._init_optimizer()
+        assert isinstance(self._w_optimizer, Optimizers) and isinstance(self._b_optimizer, Optimizers)
 
         if not self._layers:
             raise BuildNetworkError("Please provide layers before fitting data")
@@ -616,19 +541,32 @@ class NN:
         img = None
 
         weight_trace = [[[org] for org in weight] for weight in self._weights]
+        # momentum_trace = []
+
+        print()
+        print("=" * 30)
+        print("Optimizers")
+        print("-" * 30)
+        print("w: {}\nb: {}".format(self._w_optimizer, self._b_optimizer))
+        print("-" * 30)
 
         for counter in range(epoch):
-            self._update_optimizer(optimizer)
-            _activations = []
+            self._w_optimizer.update(); self._b_optimizer.update()
+            # momentum_trace.append(self._optimizer_params[-1])
+            _xs, _activations = [], []
             for _ in range(train_repeat):
 
                 if do_random_batch:
-                    batch = np.random.randint(train_len, size=batch_size)
+                    batch = np.random.choice(train_len, batch_size)
                     x_batch, y_batch = x_train[batch], y_train[batch]
                 else:
                     x_batch, y_batch = x_train, y_train
 
                 _activations = self._get_activations(x_batch)
+                if debug:
+                    _xs = [x_batch.dot(self._weights[0])]
+                    for i, weight in enumerate(self._weights[1:]):
+                        _xs.append(_activations[i].dot(weight))
 
                 _deltas = [self._layers[-1].bp_first(y_batch, _activations[-1])]
                 for i in range(-1, -len(_activations), -1):
@@ -636,8 +574,8 @@ class NN:
 
                 for i in range(layer_width - 1, 0, -1):
                     if not isinstance(self._layers[i], SubLayer):
-                        self._optimizer(i, _activations[i - 1], _deltas[layer_width - i - 1])
-                self._optimizer(0, x_batch, _deltas[-1])
+                        self._opt(i, _activations[i - 1], _deltas[layer_width - i - 1])
+                self._opt(0, x_batch, _deltas[-1])
 
                 if draw_weights:
                     for i, weight in enumerate(self._weights):
@@ -645,7 +583,21 @@ class NN:
                             weight_trace[i][j].append(new_weight)
 
                 if debug:
-                    pass
+
+                    print("")
+                    print("## Activations ##")
+                    for i, ac in enumerate(_activations):
+                        print("-- Layer {} ({}) --".format(i + 1, self._layers[i].name))
+                        print(_xs[i])
+                        print(ac)
+
+                    print("")
+                    print("## Deltas ##")
+                    for i, delta in zip(range(len(_deltas) - 1, -1, -1), _deltas):
+                        print("-- Layer {} ({}) --".format(i + 1, self._layers[i].name))
+                        print(delta)
+
+                    _ = input("Press any key to continue...")
 
             if do_log:
                 self._append_log(x_cv, y_cv, get_loss=show_loss)
@@ -673,12 +625,17 @@ class NN:
             cv2.waitKey(0)
             cv2.destroyAllWindows()
 
+        # plt.figure()
+        # plt.plot(range(len(momentum_trace)), momentum_trace)
+        # plt.show()
+
         if draw_weights:
             ts = np.arange(epoch * train_repeat + 1)
             for i, weight in enumerate(self._weights):
                 plt.figure()
                 for j in range(len(weight)):
                     plt.plot(ts, weight_trace[i][j])
+                plt.title("Weights toward layer {} ({})".format(i + 1, self._layers[i].name))
                 plt.show()
 
         return self._logs
@@ -703,16 +660,22 @@ class NN:
 
         with open(_dir, "wb") as file:
             pickle.dump({
-                "_logs": self._logs,
-                "_metric_names": self._metric_names,
-                "_layer_names": self.layer_names,
-                "_layer_shapes": self.layer_shapes,
-                "_layer_params": self._layer_params,
-                "_cost_layer": self._layers[-1].name,
-                "_weights": self._weights,
-                "_bias": self._bias,
-                "_optimizer_name": self._optimizer_name,
-                "_next_dimension": self._current_dimension
+                "structures": {
+                    "_layer_names": self.layer_names,
+                    "_layer_params": self._layer_params,
+                    "_cost_layer": self._layers[-1].name,
+                    "_next_dimension": self._current_dimension
+                },
+                "params": {
+                    "_logs": self._logs,
+                    "_metric_names": self._metric_names,
+                    "_weights": self._weights,
+                    "_bias": self._bias,
+                    "_optimizer_name": self._optimizer_name,
+                    "_w_optimizer": self._w_optimizer,
+                    "_b_optimizer": self._b_optimizer,
+                    "layer_special_params": self.layer_special_params,
+                }
             }, file)
 
     @NNTiming.timeit(level=2, prefix="[API] ")
@@ -721,9 +684,12 @@ class NN:
         try:
             with open(path, "rb") as file:
                 _dic = pickle.load(file)
-                for key, value in _dic.items():
+                for key, value in _dic["structures"].items():
                     setattr(self, key, value)
                 self.build()
+                for key, value in _dic["params"].items():
+                    setattr(self, key, value)
+                self._init_optimizer()
                 for i in range(len(self._metric_names) - 1, -1, -1):
                     name = self._metric_names[i]
                     if name not in self._available_metrics:
@@ -738,14 +704,14 @@ class NN:
     def predict(self, x):
         x = np.array(x)
         if len(x.shape) == 1:
-            x = x.reshape((1, len(x)))
+            x = x.reshape(1, -1)
         return self._get_prediction(x)
 
     @NNTiming.timeit(level=4, prefix="[API] ")
     def predict_classes(self, x, flatten=True):
         x = np.array(x)
         if len(x.shape) == 1:
-            x = x.reshape((1, len(x)))
+            x = x.reshape(1, -1)
         if flatten:
             return np.argmax(self._get_prediction(x), axis=1)
         return np.argmax([self._get_prediction(x)], axis=2).T
@@ -781,13 +747,9 @@ class NN:
         input_xs = np.c_[input_x.ravel(), input_y.ravel()]
 
         if self._x.shape[1] != 2:
-            output_ys_2d = np.argmax(
-                self.predict(np.c_[input_xs, self._x[:, 2:][0]]), axis=1).reshape((len(xf), len(yf)))
-            output_ys_3d = self.predict(
-                np.c_[input_xs, self._x[:, 2:][0]])[:, 0].reshape((len(xf), len(yf)))
-        else:
-            output_ys_2d = np.argmax(self.predict(input_xs), axis=1).reshape((len(xf), len(yf)))
-            output_ys_3d = self.predict(input_xs)[:, 0].reshape((len(xf), len(yf)))
+            return
+        output_ys_2d = np.argmax(self.predict(input_xs), axis=1).reshape(len(xf), len(yf))
+        output_ys_3d = self.predict(input_xs)[:, 0].reshape(len(xf), len(yf))
 
         xf, yf = np.meshgrid(xf, yf, sparse=True)
 
@@ -892,7 +854,7 @@ class NN:
         input_xs = np.c_[input_x.ravel(), input_y.ravel()]
 
         _activations = [activation.T.reshape(units[i + 1], plot_num, plot_num)
-                        for i, activation in enumerate(self._get_activations(input_xs))]
+                        for i, activation in enumerate(self._get_activations(input_xs, predict=True))]
         _graphs = []
         for j, activation in enumerate(_activations):
             _graph_group = []
@@ -976,7 +938,7 @@ class NN:
         for j, activation in enumerate(_activations):
             _graph_group = []
             for ac in activation:
-                ac = ac.reshape((img_width, img_height))
+                ac = ac.reshape(img_width, img_height)
                 ac -= np.average(ac)
                 data = np.zeros((img_width, img_height, 3), np.uint8)
                 mask = ac >= 0.25
