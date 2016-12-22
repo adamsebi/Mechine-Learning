@@ -1,6 +1,6 @@
-from Models.Zhihu.NN.one.Layers import *
-from Models.Zhihu.NN.one.Optimizers import *
-from Models.Zhihu.NN.one.Util import Timing, Util, ProgressBar
+from Models.Zhihu.NN.Layers import *
+from Models.Zhihu.NN.Optimizers import *
+from Models.Zhihu.NN.Util import Timing, Util, ProgressBar
 
 np.random.seed(142857)  # for reproducibility
 
