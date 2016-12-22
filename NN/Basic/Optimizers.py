@@ -1,7 +1,7 @@
 import numpy as np
 from abc import ABCMeta, abstractmethod
 
-from Util import Timing
+from NN.Util import Timing
 
 
 class Optimizers(metaclass=ABCMeta):
