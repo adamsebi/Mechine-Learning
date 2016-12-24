@@ -1,5 +1,6 @@
 import time
 import math
+import random
 import numpy as np
 from collections import Counter
 
@@ -61,7 +62,7 @@ class CvDNode:
 
     @property
     def key(self):
-        return self._depth, self.prev_feat, id(self)
+        return self._depth, self.prev_feat
 
     @property
     def height(self):
