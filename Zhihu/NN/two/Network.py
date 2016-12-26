@@ -95,7 +95,7 @@ class NNDist(NNBase):
         self._metrics, self._metric_names = [], []
         self._available_metrics = {
             "acc": NNDist._acc, "_acc": NNDist._acc,
-            "f1": NNDist._f1_score, "_f1_score": NNDist._f1_score
+            "f1_score": NNDist._f1_score, "_f1_score": NNDist._f1_score
         }
 
     # Utils
@@ -190,7 +190,7 @@ class NNDist(NNBase):
     # API
 
     @NNTiming.timeit(level=1, prefix="[API] ")
-    def fit(self, x=None, y=None, lr=0.001, epoch=10, batch_size=128, train_rate=None,
+    def fit(self, x=None, y=None, lr=0.01, epoch=10, batch_size=128, train_rate=None,
             verbose=0, metrics=None, record_period=100):
 
         self.verbose = verbose
@@ -249,14 +249,14 @@ class NNDist(NNBase):
                     self._train_step.run(feed_dict={self._tfx: x_batch, self._tfy: y_batch})
                     if self.verbose >= NNVerbose.EPOCH:
                         if sub_bar.update() and self.verbose >= NNVerbose.METRICS_DETAIL:
-                            self._append_log(x, y, "train")
+                            self._append_log(x_train, y_train, "train")
                             self._append_log(x_test, y_test, "test")
                             self._print_metric_logs("train")
                             self._print_metric_logs("test")
                 if self.verbose >= NNVerbose.EPOCH:
                     sub_bar.update()
                 if (counter + 1) % record_period == 0:
-                    self._append_log(x, y, "train")
+                    self._append_log(x_train, y_train, "train")
                     self._append_log(x_test, y_test, "test")
                     if self.verbose >= NNVerbose.METRICS:
                         self._print_metric_logs("train")
@@ -264,6 +264,27 @@ class NNDist(NNBase):
                     if self.verbose >= NNVerbose.EPOCH:
                         bar.update(counter // record_period + 1)
                         sub_bar = ProgressBar(min_value=0, max_value=train_repeat * record_period - 1, name="Iteration")
+
+    def draw_logs(self):
+        metrics_log, loss_log = {}, {}
+        for key, value in sorted(self._logs.items()):
+            metrics_log[key], loss_log[key] = value[:-1], value[-1]
+        for i, name in enumerate(sorted(self._metric_names)):
+            plt.figure()
+            plt.title("Metric Type: {}".format(name))
+            for key, log in sorted(metrics_log.items()):
+                xs = np.arange(len(log[i])) + 1
+                plt.plot(xs, log[i], label="Data Type: {}".format(key))
+            plt.legend(loc=4)
+            plt.show()
+            plt.close()
+        plt.figure()
+        plt.title("Loss")
+        for key, loss in sorted(loss_log.items()):
+            xs = np.arange(len(loss)) + 1
+            plt.plot(xs, loss, label="Data Type: {}".format(key))
+        plt.legend()
+        plt.show()
 
     @NNTiming.timeit(level=4, prefix="[API] ")
     def predict(self, x):

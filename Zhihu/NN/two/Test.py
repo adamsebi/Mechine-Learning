@@ -16,13 +16,13 @@ def main():
 
     x, y = DataUtil.gen_spin(100)
 
-    nn.add(ReLU((x.shape[1], 24)))
-    nn.add(ReLU((24,)))
+    nn.add(ReLU((x.shape[1], 36)))
+    nn.add(ReLU((36,)))
     nn.add(CrossEntropy((y.shape[1],)))
 
-    nn.fit(x, y, epoch=epoch, verbose=2)
+    nn.fit(x, y, epoch=epoch, verbose=2, metrics=["acc", "f1_score"], train_rate=0.8)
+    nn.draw_logs()
     nn.visualize_2d(x, y)
-    nn.evaluate(x, y)
 
     timing.show_timing_log(timing_level)
 
