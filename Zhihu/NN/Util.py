@@ -1,4 +1,3 @@
-import sys
 import time
 import wrapt
 import pickle
@@ -19,7 +18,7 @@ class DataUtil:
         return np.c_[x, y].astype(np.float32), z
 
     @staticmethod
-    def gen_spin(size, n=7, n_class=2):
+    def gen_spin(size, n=7, n_class=7):
         xs = np.zeros((size * n, 2), dtype=np.float32)
         ys = np.zeros(size * n, dtype=np.int8)
         for j in range(n):
