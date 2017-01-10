@@ -25,7 +25,7 @@ class DataUtil:
 
     @staticmethod
     def get_cache_path(path):
-        return "Data/data.cache" if path is None else path[:path.rfind(".")] + ".cache"
+        return ".Data/data.cache" if path is None else path[:path.rfind(".")] + ".cache"
 
     @staticmethod
     def clear_cache(path, clear=CLEAR_CACHE):
@@ -57,7 +57,7 @@ class DataUtil:
     @staticmethod
     def get_data(path=None):
         tar_idx = DataUtil.TAR_IDX
-        path = "Data/data.txt" if path is None else path
+        path = ".Data/data.txt" if path is None else path
         categories = None
 
         x = []
@@ -129,7 +129,7 @@ class DataUtil:
     @staticmethod
     def init_size_and_path(size, path):
         size = int(size)
-        path = "Data/data.txt" if path is None else path
+        path = ".Data/data.txt" if path is None else path
         return size, path
 
     @staticmethod
