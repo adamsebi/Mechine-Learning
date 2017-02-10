@@ -47,7 +47,7 @@ class Timing:
     def timings(self):
         return self._timings
 
-    def show_timing_log(self, level):
+    def show_timing_log(self, level=2):
         print()
         print("=" * 110 + "\n" + "Timing log\n" + "-" * 110)
         if not self.timings:
