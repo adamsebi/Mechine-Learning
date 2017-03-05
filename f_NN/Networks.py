@@ -1,7 +1,7 @@
 import matplotlib.pyplot as plt
 
-from f_NN.Basic.Layers import *
-from f_NN.Basic.Optimizers import *
+from f_NN.Layers import *
+from f_NN.Optimizers import *
 
 from Util.Bases import ClassifierBase
 from Util.ProgressBar import ProgressBar
@@ -212,8 +212,8 @@ class NN(NaiveNN):
         print("=" * 47)
 
     @NNTiming.timeit(level=1, prefix="[API] ")
-    def fit(self, x, y, lr=0.01, epoch=10, batch_size=128, train_rate=None,
-            optimizer="Adam", metrics=None, record_period=100, verbose=0):
+    def fit(self, x, y, lr=0.01, epoch=10, batch_size=256, train_rate=None,
+            optimizer="Adam", metrics=None, record_period=100, verbose=1):
 
         self.verbose = verbose
         self._add_cost_layer()

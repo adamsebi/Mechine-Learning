@@ -1,7 +1,7 @@
 import matplotlib.pyplot as plt
 
-from f_NN.TF.Layers import *
-from f_NN.TF.Optimizers import *
+from g_CNN.Layers import *
+from g_CNN.Optimizers import *
 
 from Util.Bases import ClassifierBase
 from Util.Timing import Timing
@@ -38,6 +38,8 @@ class NN(ClassifierBase):
         self._train_step = None
         self._sess = tf.Session()
 
+        self._layer_factory = LayerFactory()
+
     @NNTiming.timeit(level=1)
     def _get_prediction(self, x, name=None, batch_size=1e6, verbose=None, out_of_sess=False):
         if verbose is None:
@@ -50,7 +52,7 @@ class NN(ClassifierBase):
                 return self._y_pred.eval(feed_dict={self._tfx: x})
             with self._sess.as_default():
                 x = x.astype(np.float32)
-                return self._get_rs(x).eval(feed_dict={self._tfx: x})
+                return self._get_rs(x, predict=True).eval(feed_dict={self._tfx: x})
         epoch = int(len(x) / single_batch)
         if not len(x) % single_batch:
             epoch += 1
@@ -61,7 +63,7 @@ class NN(ClassifierBase):
         if not out_of_sess:
             rs = [self._y_pred.eval(feed_dict={self._tfx: x[:single_batch]})]
         else:
-            rs = [self._get_rs(x[:single_batch])]
+            rs = [self._get_rs(x[:single_batch], predict=True)]
         count = single_batch
         if verbose >= NNVerbose.METRICS:
             sub_bar.update()
@@ -71,12 +73,12 @@ class NN(ClassifierBase):
                 if not out_of_sess:
                     rs.append(self._y_pred.eval(feed_dict={self._tfx: x[count - single_batch:]}))
                 else:
-                    rs.append(self._get_rs(x[count - single_batch:]))
+                    rs.append(self._get_rs(x[count - single_batch:], predict=True))
             else:
                 if not out_of_sess:
                     rs.append(self._y_pred.eval(feed_dict={self._tfx: x[count - single_batch:count]}))
                 else:
-                    rs.append(self._get_rs(x[count - single_batch:count]))
+                    rs.append(self._get_rs(x[count - single_batch:count], predict=True))
             if verbose >= NNVerbose.METRICS:
                 sub_bar.update()
         if out_of_sess:
@@ -97,23 +99,84 @@ class NN(ClassifierBase):
         return tf.Variable(initial, name="b")
 
     @NNTiming.timeit(level=4)
-    def _add_weight(self, shape):
-        w_shape = shape
-        b_shape = shape[1],
+    def _add_params(self, shape, conv_channel=None, fc_shape=None):
+        if fc_shape is not None:
+            w_shape = (fc_shape, shape[1])
+            b_shape = shape[1],
+        elif conv_channel is not None:
+            if len(shape[1]) <= 2:
+                w_shape = shape[1][0], shape[1][1], conv_channel, conv_channel
+            else:
+                w_shape = (shape[1][1], shape[1][2], conv_channel, shape[1][0])
+            b_shape = shape[1][0],
+        else:
+            w_shape = shape
+            b_shape = shape[1],
         self._tf_weights.append(self._get_w(w_shape))
         self._tf_bias.append(self._get_b(b_shape))
 
+    @NNTiming.timeit(level=4)
+    def _add_param_placeholder(self):
+        self._tf_weights.append(tf.constant([.0]))
+        self._tf_bias.append(tf.constant([.0]))
+
+    @NNTiming.timeit(level=4)
+    def _add_layer(self, layer, *args, **kwargs):
+        if not self._layers and isinstance(layer, str):
+            _layer = self._layer_factory.get_main_layer_by_name(layer, *args, **kwargs)
+            if _layer:
+                self.add(_layer)
+                return
+        _parent = self._layers[-1]
+        if isinstance(layer, str):
+            layer, shape = self._layer_factory.get_layer_by_name(
+                layer, _parent, self._current_dimension, *args, **kwargs
+            )
+            if shape is None:
+                self.add(layer)
+                return
+            _current, _next = shape
+        else:
+            _current, _next = args
+        if isinstance(layer, SubLayer):
+            layer.is_sub_layer = True
+            self.parent = _parent
+            self._layers.append(layer)
+            self._add_param_placeholder()
+            self._current_dimension = _next
+        else:
+            fc_shape, conv_channel, last_layer = None, None, self._layers[-1]
+            if isinstance(last_layer, ConvLayer):
+                if isinstance(layer, ConvLayer):
+                    conv_channel = last_layer.n_filters
+                    _current = (conv_channel, last_layer.out_h, last_layer.out_w)
+                    layer.feed_shape((_current, _next))
+                else:
+                    layer.is_fc = True
+                    last_layer.is_fc_base = True
+                    fc_shape = last_layer.out_h * last_layer.out_w * last_layer.n_filters
+            self._layers.append(layer)
+            self._add_params((_current, _next), conv_channel, fc_shape)
+            self._current_dimension = _next
+
     @NNTiming.timeit(level=1)
-    def _get_rs(self, x, y=None):
-        _cache = self._layers[0].activate(x, self._tf_weights[0], self._tf_bias[0])
+    def _get_rs(self, x, y=None, predict=False):
+        if y is None:
+            predict = True
+        _cache = self._layers[0].activate(x, self._tf_weights[0], self._tf_bias[0], predict)
         for i, layer in enumerate(self._layers[1:]):
             if i == len(self._layers) - 2:
                 if y is None:
-                    return tf.matmul(_cache, self._tf_weights[-1]) + self._tf_bias[-1]
-                return layer.activate(_cache, self._tf_weights[i + 1], self._tf_bias[i + 1], y)
-            _cache = layer.activate(_cache, self._tf_weights[i + 1], self._tf_bias[i + 1])
+                    if isinstance(self._layers[-2], ConvLayer):
+                        _cache = tf.reshape(_cache, [-1, int(np.prod(_cache.get_shape()[1:]))])
+                    if self._tf_bias[-1] is not None:
+                        return tf.matmul(_cache, self._tf_weights[-1]) + self._tf_bias[-1]
+                    return tf.matmul(_cache, self._tf_weights[-1])
+                predict = y
+            _cache = layer.activate(_cache, self._tf_weights[i + 1], self._tf_bias[i + 1], predict)
         return _cache
 
+    @NNTiming.timeit(level=2)
     def _append_log(self, x, y, y_classes, name, out_of_sess=False):
         y_pred = self._get_prediction(x, name, out_of_sess=out_of_sess)
         y_pred_class = np.argmax(y_pred, axis=1)
@@ -125,6 +188,7 @@ class NN(ClassifierBase):
             with self._sess.as_default():
                 self._logs[name][-1].append(self._layers[-1].calculate(y, y_pred).eval())
 
+    @NNTiming.timeit(level=2)
     def _print_metric_logs(self, data_type):
         print()
         print("=" * 47)
@@ -134,6 +198,15 @@ class NN(ClassifierBase):
         print("{:<16s} {:<16s}: {:12.8}".format(
             data_type, "loss", self._logs[data_type][-1][-1]))
         print("=" * 47)
+
+    @staticmethod
+    @NNTiming.timeit(level=4, prefix="[Private StaticMethod] ")
+    def _transfer_x(x):
+        if len(x.shape) == 1:
+            x = x.reshape(1, -1)
+        if len(x.shape) == 4:
+            x = x.transpose(0, 2, 3, 1)
+        return x.astype(np.float32)
 
     @NNTiming.timeit(level=4, prefix="[API] ")
     def _preview(self):
@@ -155,25 +228,33 @@ class NN(ClassifierBase):
         print("=" * 30)
 
     @NNTiming.timeit(level=4, prefix="[API] ")
-    def add(self, layer):
-        if not self._layers:
-            self._layers, self._current_dimension = [layer], layer.shape[1]
-            self._add_weight(layer.shape)
+    def add(self, layer, *args, **kwargs):
+        if isinstance(layer, str):
+            self._add_layer(layer, *args, **kwargs)
         else:
-            _next = layer.shape[0]
-            layer.shape = (self._current_dimension, _next)
-            self._layers.append(layer)
-            self._add_weight((self._current_dimension, _next))
-            self._current_dimension = _next
+            if not self._layers:
+                self._layers, self._current_dimension = [layer], layer.shape[1]
+                if isinstance(layer, ConvLayer):
+                    self._add_params(layer.shape, layer.n_channels)
+                else:
+                    self._add_params(layer.shape)
+            else:
+                if len(layer.shape) == 2:
+                    _current, _next = layer.shape
+                else:
+                    _current, _next = self._current_dimension, layer.shape[0]
+                    layer.shape = (_current, _next)
+                self._add_layer(layer, _current, _next)
 
     @NNTiming.timeit(level=1, prefix="[API] ")
-    def fit(self, x, y, lr=0.01, epoch=10, batch_size=128, train_rate=None,
-            optimizer="Adam", metrics=None, record_period=100, verbose=0):
+    def fit(self, x, y, lr=0.01, epoch=10, batch_size=256, train_rate=None,
+            optimizer="Adam", metrics=None, record_period=100, verbose=1, preview=True):
+
+        x = NN._transfer_x(x)
         self.verbose = verbose
         self._optimizer = OptFactory().get_optimizer_by_name(optimizer, lr)
-        self._tfx = tf.placeholder(tf.float32, shape=[None, x.shape[1]])
+        self._tfx = tf.placeholder(tf.float32, shape=[None, *x.shape[1:]])
         self._tfy = tf.placeholder(tf.float32, shape=[None, y.shape[1]])
-        self._preview()
 
         if train_rate is not None:
             train_rate = float(train_rate)
@@ -191,7 +272,7 @@ class NN(ClassifierBase):
         train_len = len(x_train)
         batch_size = min(batch_size, train_len)
         do_random_batch = train_len >= batch_size
-        train_repeat = int(train_len / batch_size) + 1
+        train_repeat, record_period = int(train_len / batch_size) + 1, min(record_period, epoch)
 
         if metrics is None:
             metrics = []
@@ -205,9 +286,12 @@ class NN(ClassifierBase):
         if self.verbose >= NNVerbose.EPOCH:
             bar.start()
 
+        if preview:
+            self._preview()
+
         with self._sess.as_default() as sess:
             self._cost = self._get_rs(self._tfx, self._tfy)
-            self._y_pred = self._get_rs(self._tfx)
+            self._y_pred = self._get_rs(self._tfx, predict=True)
             self._train_step = self._optimizer.minimize(self._cost)
             sess.run(tf.global_variables_initializer())
             sub_bar = ProgressBar(min_value=0, max_value=train_repeat * record_period - 1, name="Iteration")
@@ -230,14 +314,21 @@ class NN(ClassifierBase):
                 if self.verbose >= NNVerbose.EPOCH:
                     sub_bar.update()
                 if (counter + 1) % record_period == 0:
-                    self._append_log(x_train, y_train, y_train_classes, "train")
-                    self._append_log(x_test, y_test, y_test_classes, "test")
                     if self.verbose >= NNVerbose.METRICS:
+                        self._append_log(x_train, y_train, y_train_classes, "train")
+                        self._append_log(x_test, y_test, y_test_classes, "test")
                         self._print_metric_logs("train")
                         self._print_metric_logs("test")
                     if self.verbose >= NNVerbose.EPOCH:
                         bar.update(counter // record_period + 1)
                         sub_bar = ProgressBar(min_value=0, max_value=train_repeat * record_period - 1, name="Iteration")
+
+    @NNTiming.timeit(level=1, prefix="[API] ")
+    def predict(self, x, get_raw_results=False):
+        y_pred = self._get_prediction(NN._transfer_x(x).astype(np.float32), out_of_sess=True)
+        if get_raw_results:
+            return y_pred
+        return np.argmax(y_pred, axis=1)
 
     def draw_logs(self):
         metrics_log, cost_log = {}, {}
@@ -259,10 +350,3 @@ class NN(ClassifierBase):
             plt.plot(xs, loss, label="Data Type: {}".format(key))
         plt.legend()
         plt.show()
-
-    @NNTiming.timeit(level=1, prefix="[API] ")
-    def predict(self, x, get_raw_results=False):
-        y_pred = self._get_prediction(np.atleast_2d(x).astype(np.float32), out_of_sess=True)
-        if get_raw_results:
-            return y_pred
-        return np.argmax(y_pred, axis=1)
