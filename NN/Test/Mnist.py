@@ -1,5 +1,4 @@
-# from NN.NN import *
-from NN.Dev.Networks import *
+from NN.NN import *
 
 from Util.Util import DataUtil
 
@@ -9,7 +8,6 @@ def main():
     load = False
     show_loss = True
     train_only = False
-    visualize = False
     verbose = 2
 
     lr = 0.001
@@ -54,7 +52,7 @@ def main():
         nn.fit(x, y, lr=lr, lb=lb,
                epoch=epoch, batch_size=256, record_period=record_period,
                show_loss=show_loss, train_only=train_only,
-               do_log=True, verbose=verbose, visualize=visualize)
+               do_log=True, verbose=verbose)
         if save:
             nn.save()
         nn.draw_results()
