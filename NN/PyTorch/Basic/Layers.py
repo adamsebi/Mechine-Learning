@@ -1,5 +1,5 @@
 from NN.Errors import *
-from NN.PyTorch.Basic.Optimizers import *
+from NN.PyTorch.Optimizers import *
 
 
 # Abstract Layers

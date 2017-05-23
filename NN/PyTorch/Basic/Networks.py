@@ -8,7 +8,7 @@ from mpl_toolkits.mplot3d import Axes3D
 
 from NN.PyTorch.Basic.Layers import *
 from NN.Basic.Networks import NNConfig, NNVerbose
-from NN.PyTorch.Basic.Optimizers import OptFactory
+from NN.PyTorch.Optimizers import OptFactory
 
 from Util.Util import VisUtil
 from Util.ProgressBar import ProgressBar
