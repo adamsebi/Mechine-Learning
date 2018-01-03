@@ -4,20 +4,16 @@ root_path = os.path.abspath("../../")
 if root_path not in sys.path:
     sys.path.append(root_path)
 
-import os
 import time
 import math
 import random
 import pickle
 import shutil
 import logging
-import itertools
-import collections
 import numpy as np
 import tensorflow as tf
 import matplotlib.pyplot as plt
 
-from copy import deepcopy
 from mpl_toolkits.mplot3d import Axes3D
 
 from _Dist.NeuralNetworks.NNUtil import *
@@ -398,9 +394,9 @@ class Base:
                 self.log["train_{}".format(self._metric_name)].append(train_metric)
         else:
             test_metric = None
-        print("\rEpoch {:6}   Iter {:8}   Snapshot {:6} ({})  -  Train : {:8.6}   Test : {}".format(
+        print("\rEpoch {:6}   Iter {:8}   Snapshot {:6} ({})  -  Train : {:8.6f}   Test : {}".format(
             i_epoch, i_iter, snapshot_cursor, self._metric_name, train_metric,
-            "None" if test_metric is None else "{:8.6}".format(test_metric)
+            "None" if test_metric is None else "{:8.6f}".format(test_metric)
         ), end="")
         if i_epoch == i_iter == snapshot_cursor == 0:
             print()
@@ -475,9 +471,9 @@ class Base:
     def _print_metrics(metric_name, train_metric=None, cv_metric=None, test_metric=None, only_return=False):
         msg = "{}  -  Train : {}   CV : {}   Test : {}".format(
             metric_name,
-            "None" if train_metric is None else "{:8.6}".format(train_metric),
-            "None" if cv_metric is None else "{:8.6}".format(cv_metric),
-            "None" if test_metric is None else "{:8.6}".format(test_metric)
+            "None" if train_metric is None else "{:10.8f}".format(train_metric),
+            "None" if cv_metric is None else "{:10.8f}".format(cv_metric),
+            "None" if test_metric is None else "{:10.8f}".format(test_metric)
         )
         return msg if only_return else print(msg)
 
@@ -583,7 +579,7 @@ class Base:
         pass
 
     def fit(self, x, y, x_test=None, y_test=None, sample_weights=None, names=("train", "test"),
-            timeit=True, snapshot_ratio=3, print_settings=True, verbose=1):
+            timeit=True, time_limit=-1, snapshot_ratio=3, print_settings=True, verbose=1):
         t = None
         if timeit:
             t = time.time()
@@ -619,6 +615,11 @@ class Base:
         over_fitting_flag = 0
         n_epoch = self.n_epoch
         tmp_checkpoint_folder = os.path.join(self.model_saving_path, "tmp")
+        if time_limit > 0:
+            time_limit -= time.time() - t
+            if time_limit <= 0:
+                print("Time limit exceeded before training process started")
+                return self
         monitor = TrainMonitor(Metrics.sign_dict[self._metric_name], snapshot_ratio).start_new_run()
 
         if verbose >= 2:
@@ -662,6 +663,11 @@ class Base:
                         if check_rs["save_checkpoint"]:
                             print("  -  {}".format(check_rs["info"]))
                             self.save_checkpoint(tmp_checkpoint_folder)
+                if 0 < time_limit <= time.time() - t:
+                    print("  -  Early stopped at n_epoch={} "
+                          "due to 'Time limit exceeded'".format(i_epoch))
+                    terminate = True
+                    break
             self.log["epoch_loss"].append(epoch_loss / (j + 1))
             if use_monitor:
                 if i_epoch == n_epoch and i_epoch < self.max_epoch and not monitor.rs["terminate"]:
@@ -702,7 +708,7 @@ class Base:
             raise ValueError("Predicting classes is not permitted in regression problem")
         return self._predict(x).argmax(1).astype(np.int32)
 
-    def evaluate(self, x=None, y=None, x_cv=None, y_cv=None, x_test=None, y_test=None, metric=None):
+    def evaluate(self, x, y, x_cv=None, y_cv=None, x_test=None, y_test=None, metric=None):
         return self._evaluate(x, y, x_cv, y_cv, x_test, y_test, metric)
 
     # Visualization
@@ -825,7 +831,7 @@ class Base:
 
         t = time.time()
         z = self.predict_classes(base_matrix).reshape((nx, ny))
-        print("Decision Time: {:8.6} s".format(time.time() - t))
+        print("Decision Time: {:8.6f} s".format(time.time() - t))
 
         print("Drawing figures...")
         xy_xf, xy_yf = np.meshgrid(xf, yf, sparse=True)
@@ -905,7 +911,7 @@ class Base:
         p_classes = self.predict_classes(x).astype(np.int8)
         _, _, _, base_matrix = get_base(10, 10, 10)
         z_classes = self.predict_classes(base_matrix).astype(np.int8)
-        print("Decision Time: {:8.6} s".format(time.time() - t))
+        print("Decision Time: {:8.6f} s".format(time.time() - t))
 
         print("Drawing figures...")
         z_xy = np.average(z_xyz, axis=2)
@@ -1273,9 +1279,10 @@ class AutoBase:
         else:
             with open(os.path.join(target, "train.{}".format(file_type)), "r") as file:
                 train_data = Toolbox.get_data(file, sep, include_header)
+            test_rate = 0
             test_file = os.path.join(target, "test.{}".format(file_type))
             if not os.path.isfile(test_file):
-                data, test_rate = train_data, 0
+                data = train_data
             else:
                 with open(test_file, "r") as file:
                     test_data = Toolbox.get_data(file, sep, include_header)
@@ -1411,7 +1418,7 @@ class AutoBase:
     # Signatures
 
     def fit(self, x=None, y=None, x_test=None, y_test=None, sample_weights=None, names=("train", "test"),
-            timeit=True, snapshot_ratio=3, print_settings=True, verbose=1):
+            timeit=True, time_limit=-1, snapshot_ratio=3, print_settings=True, verbose=1):
         raise ValueError
 
     def predict_classes(self, x):
@@ -1460,10 +1467,10 @@ class AutoMeta(type):
             model.init_from_data(self, x, y, x_test, y_test, sample_weights, names)
 
         def fit(self, x=None, y=None, x_test=None, y_test=None, sample_weights=None, names=("train", "test"),
-                timeit=True, snapshot_ratio=3, print_settings=True, verbose=1):
+                timeit=True, time_limit=-1, snapshot_ratio=3, print_settings=True, verbose=1):
             return model.fit(
                 self, x, y, x_test, y_test, sample_weights, names,
-                timeit, snapshot_ratio, print_settings, verbose
+                timeit, time_limit, snapshot_ratio, print_settings, verbose
             )
 
         def predict(self, x):
@@ -1522,658 +1529,17 @@ class AutoMeta(type):
                 msg += "\n".join("-> {:14}: {}".format(k, v) for k, v in sorted(
                     self.nan_handler_settings.items()
                 )) + "\n"
-            msg += "-" * 60 + "\n\n"
+            msg += "-" * 100 + "\n\n"
             msg += "PreProcessor     : {}".format("None" if not self._pre_processors else "") + "\n"
             if self._pre_processors:
                 msg += "\n".join("-> {:14}: {}".format(k, v) for k, v in sorted(
                     self.pre_process_settings.items()
                 )) + "\n"
-            msg += "-" * 60 + "\n"
+            msg += "-" * 100 + "\n"
             print(msg)
 
         for key, value in locals().items():
             if str(value).find("function") >= 0:
-                attr[key] = value
-
-        return type(name_, bases, attr)
-
-
-class LoggingMixin:
-    logger = logging.getLogger("")
-
-    def log_msg(self, msg, level=logging.DEBUG, logger=None):
-        if level <= logging.DEBUG and self.logger is None:
-            return
-        logger = self.logger if logger is None else logger
-        print(msg) if logger is print else logger.log(level, msg)
-
-    def log_block(self, title="Done", header="Result", body="", level=logging.DEBUG, logger=None):
-        if level <= logging.DEBUG and self.logger is None:
-            return
-        msg = title + "\n" + "\n".join(["=" * 100, header, "-" * 100])
-        if body:
-            msg += "\n{}\n".format(body) + "-" * 100
-        logger = self.logger if logger is None else logger
-        print(msg) if logger is print else logger.log(level, msg)
-
-
-class DistMixin(LoggingMixin):
-    def __init__(self):
-        self._search_cursor = None
-        self._k_performances = None
-        self._k_performances_mean = self._k_performances_std = None
-        self._settings_base = None
-        self._searching_params = None
-        self._sess = self._graph = None
-        self._pre_processors = self._nan_handler = None
-        self._pruner = self._dndf = self._dndf_pruner = None
-        self.pre_process_settings = self.nan_handler_settings = None
-        self._model_built = self._settings_initialized = None
-        self.mean_record = self.std_record = None
-        self.model_param_settings = self.model_structure_settings = None
-        self._sess = None
-        self.loggers = None
-        self.data_info = None
-        self.numerical_idx = None
-        self._sample_weights = None
-        self.n_random_train_subset = None
-        self._train_generator = self._test_generator = self._generator_base = None
-        self._name_appendix = self._loss_name = self._metric_name = None
-
-    @property
-    def appendix_extension(self):
-        model_param_appendix = "_".join([
-            self.str_param(param)
-            for param in self.model_param_settings.values()
-        ])
-        model_structure_appendix = "_".join([
-            self.str_param(param) if not isinstance(param, dict) else
-            ",".join([
-                self.str_param(local_param)
-                for local_param in param.values()
-            ]) for param in self.model_structure_settings.values()
-        ])
-        pre_process_appendix = "_".join([
-            self.str_param(param)
-            for param in self.pre_process_settings.values()
-        ])
-        nan_handler_appendix = "_".join([
-            self.str_param(param)
-            for param in self.nan_handler_settings.values()
-        ])
-        appendix_extension = ""
-        if model_param_appendix:
-            appendix_extension += "_{}".format(model_param_appendix)
-        if model_structure_appendix:
-            appendix_extension += "_{}".format(model_structure_appendix)
-        if pre_process_appendix:
-            appendix_extension += "_{}".format(pre_process_appendix)
-        if nan_handler_appendix:
-            appendix_extension += "_{}".format(nan_handler_appendix)
-        return appendix_extension
-
-    @property
-    def data_cache_folder_name(self):
-        folder = os.path.join(os.getcwd(), "_Tmp", "_Cache", self.name)
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        return folder
-
-    @property
-    def logging_folder_name(self):
-        folder = os.path.join(os.getcwd(), "_Tmp", "_Logging", self.name)
-        if self._searching_params:
-            folder = os.path.join(folder, self.name)
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        return folder
-
-    @property
-    def k_series_logger(self):
-        name = "{}_k_series".format(self.name)
-        if name not in self.loggers:
-            self._init_logger(name)
-        return self.loggers[name]
-
-    @property
-    def param_search_logger(self):
-        name = "{}_param_search".format(self.name)
-        if name not in self.loggers:
-            self._init_logger(name)
-        return self.loggers[name]
-
-    def reset_all_variables(self):
-        with self._graph.as_default():
-            self._sess.run(tf.global_variables_initializer())
-
-    def reset_graph(self, i):
-        del self._graph
-        self._sess = None
-        self._graph = tf.Graph()
-        self._search_cursor = i
-
-    def _init_logging(self):
-        if self.loggers is not None:
-            return
-        console = logging.StreamHandler()
-        console.setLevel(logging.INFO)
-        formatter = logging.Formatter("%(name)18s - %(levelname)8s  -  %(message)s")
-        console.setFormatter(formatter)
-        root_logger = logging.getLogger("")
-        root_logger.handlers.clear()
-        root_logger.setLevel(logging.DEBUG)
-        root_logger.addHandler(console)
-        self.loggers = {}
-
-    def _init_logger(self, name, file=None, folder=None):
-        if name in self.loggers:
-            return self.loggers[name]
-        if file is None:
-            file = "{}.log".format(name)
-        if folder is None:
-            folder = self.logging_folder_name
-        log_file = os.path.join(folder, file)
-        with open(log_file, "w"):
-            pass
-        file = logging.FileHandler(log_file, "w")
-        file.setLevel(logging.DEBUG)
-        formatter = logging.Formatter(
-            "%(asctime)s - %(name)18s - %(levelname)8s  -  %(message)s",
-            "%Y-%m-%d %H:%M:%S"
-        )
-        file.setFormatter(formatter)
-        logger = logging.getLogger(name)
-        logger.addHandler(file)
-        self.loggers[name] = logger
-        return logger
-
-    def _k_series_initialization(self, k, data, test_rate, load_cache):
-        self.data_info.setdefault("test_rate", test_rate)
-        self.init_data_info()
-        self._k_performances = []
-        self._k_performances_mean = self._k_performances_std = None
-        kwargs = {
-            "numerical_idx": self.numerical_idx,
-            "shuffle": self.data_info["shuffle"],
-            "file_type": self.data_info["file_type"]
-        }
-        if self._searching_params:
-            cache_available = False
-            x_1_file = y_1_file = x_2_file = y_2_file = None
-            x_test_1_file = x_test_2_file = y_test_1_file = y_test_2_file = None
-        else:
-            cache_folder = self.data_cache_folder_name
-            x_1_file = os.path.join(cache_folder, "x_train_1.npy")
-            y_1_file = os.path.join(cache_folder, "y_train_1.npy")
-            x_2_file = os.path.join(cache_folder, "x_train_2.npy")
-            y_2_file = os.path.join(cache_folder, "y_train_2.npy")
-            x_test_1_file = os.path.join(cache_folder, "x_test_1.npy")
-            y_test_1_file = os.path.join(cache_folder, "y_test_1.npy")
-            x_test_2_file = os.path.join(cache_folder, "x_test_2.npy")
-            y_test_2_file = os.path.join(cache_folder, "y_test_2.npy")
-            cache_available = all(os.path.isfile(file) for file in (
-                x_1_file, y_1_file, x_test_1_file, y_test_1_file
-            ))
-            if load_cache and cache_available:
-                x_1, y_1 = np.load(x_1_file), np.load(y_1_file)
-                x_test_1, y_test_1 = np.load(x_test_1_file), np.load(y_test_1_file)
-                train_data_1 = np.hstack([x_1, y_1.reshape([-1, 1])])
-                test_data_1 = np.hstack([x_test_1, y_test_1.reshape([-1, 1])])
-                data = (train_data_1, test_data_1)
-        x_1, y_1, x_test_1, y_test_1 = self._load_data(
-            data, test_rate=self.data_info["test_rate"], stage=1, **kwargs)
-        x_2, y_2, *_ = self._load_data(
-            np.hstack([x_1, y_1.reshape([-1, 1])]),
-            names=("train", None), test_rate=0, stage=2, **kwargs
-        )
-        if not self._searching_params and not cache_available:
-            for file, arr in zip([x_1_file, y_1_file, x_2_file, y_2_file], [x_1, y_1, x_2, y_2]):
-                np.save(file, arr)
-        if x_test_1 is None or y_test_1 is None:
-            x_test_2 = y_test_2 = None
-        else:
-            x_test_2, y_test_2, *_ = self._load_data(
-                np.hstack([x_test_1, y_test_1.reshape([-1, 1])]),
-                names=("test", None), test_rate=0, stage=2, **kwargs
-            )
-            if not self._searching_params and not cache_available:
-                for file, arr in zip(
-                    [x_test_1_file, y_test_1_file, x_test_2_file, y_test_2_file],
-                    [x_test_1, y_test_1, x_test_2, y_test_2]
-                ):
-                    np.save(file, arr)
-        names = [("train{}".format(i), "cv{}".format(i)) for i in range(k)]
-        return x_1, y_1, x_test_2, y_test_2, names
-
-    def _k_series_evaluation(self, i, x_test, y_test):
-        if i == -1:
-            if x_test is None or y_test is None:
-                valid_performances = [performance[:2] for performance in self._k_performances]
-            else:
-                valid_performances = self._k_performances
-            performances_mean = np.mean(valid_performances, axis=0)
-            performances_std = np.std(valid_performances, axis=0)
-            msg = "  -  Mean   | {}\n".format(
-                self._print_metrics(self._metric_name, *performances_mean, only_return=True))
-            msg += "  -   Std   | {}".format(
-                self._print_metrics(self._metric_name, *performances_std, only_return=True))
-            self.log_block(
-                "Generating performance summary", body=msg,
-                level=logging.DEBUG if self._searching_params else logging.INFO,
-                logger=self.param_search_logger if self._searching_params else self.k_series_logger
-            )
-            return performances_mean, performances_std
-        train, sw_train = self._train_generator.get_all_data()
-        cv, sw_cv = self._test_generator.get_all_data()
-        x, y = train[..., :-1], train[..., -1]
-        x_cv, y_cv = cv[..., :-1], cv[..., -1]
-        msg = "Performance of run {:2} | ".format(i + 1)
-        print("  -  " + msg, end="")
-        self._k_performances.append(self._evaluate(x, y, x_cv, y_cv, x_test, y_test))
-        msg += self._print_metrics(self._metric_name, *self._k_performances[-1], only_return=True)
-        self.log_msg(
-            msg, logging.DEBUG,
-            self.param_search_logger if self._searching_params else self.k_series_logger
-        )
-
-    def _k_series_completion(self, x_test, y_test, names, sample_weights_store):
-        performance_info = self._k_series_evaluation(-1, x_test, y_test)
-        self._k_performances_mean, self._k_performances_std = performance_info
-        self.data_info["stage"] = 3
-        for name in names:
-            self._pop_preprocessor(name)
-        self._sample_weights = sample_weights_store
-        if x_test is not None and y_test is not None:
-            self._test_generator = self._generator_base(x_test, y_test, name="TestGenerator")
-
-    @staticmethod
-    def str_param(param):
-        if isinstance(param, str):
-            return param
-        if isinstance(param, collections.Iterable):
-            return ",".join(map(lambda elem: str(elem), param))
-        return str(param)
-
-    def _log_param_msg(self, i, param):
-        msg = ""
-        for j, (key, setting) in enumerate(param.items()):
-            msg += "\n".join([key, "-" * 100]) + "\n"
-            msg += "\n".join([
-                "  ->  {:32} : {}".format(
-                    name, value if not isinstance(value, dict) else "\n{}".format(
-                        "\n".join(["      ->  {:28} : {}".format(
-                            local_name, local_value
-                        ) for local_name, local_value in value.items()])
-                    )
-                ) for name, value in sorted(setting.items())
-            ])
-            if j != len(param) - 1:
-                msg += "\n" + "-" * 100 + "\n"
-        if i >= 0:
-            title = "Generating parameter setting {:3}".format(i + 1)
-        else:
-            title = "Generating best parameter setting"
-        self.log_block(
-            title=title, body=msg,
-            level=logging.DEBUG, logger=self.param_search_logger
-        )
-
-    @staticmethod
-    def _get_score(mean, std, sign):
-        if sign > 0:
-            return mean - std
-        return mean + std
-
-    @staticmethod
-    def _extract_info(dtype, info):
-        if dtype == "choice":
-            return info[0][random.randint(0, len(info[0]) - 1)]
-        if len(info) == 2:
-            floor, ceiling = info
-            distribution = "linear"
-        else:
-            floor, ceiling, distribution = info
-        if ceiling <= floor:
-            raise ValueError("ceiling should be greater than floor")
-        if dtype == "int":
-            return random.randint(floor, ceiling)
-        if dtype == "float":
-            linear_target = floor + random.random() * (ceiling - floor)
-            distribution_error_msg = "distribution '{}' not supported in range_search".format(distribution)
-            if distribution == "linear":
-                return linear_target
-            if distribution[:3] == "log":
-                sign, log = int(linear_target > 0), math.log(math.fabs(linear_target))
-                if distribution == "log":
-                    return sign * math.exp(log)
-                if distribution == "log2":
-                    return sign * 2 ** log
-                if distribution == "log10":
-                    return sign * 10 ** log
-                raise NotImplementedError(distribution_error_msg)
-            raise NotImplementedError(distribution_error_msg)
-        raise NotImplementedError("dtype '{}' not supported in range_search".format(dtype))
-
-    def _update_parameter(self, param):
-        self._model_built = False
-        self._settings_initialized = False
-        self.model_param_settings = deepcopy(self._settings_base["model_param_settings"])
-        self.model_structure_settings = deepcopy(self._settings_base["model_structure_settings"])
-        new_model_param_settings = param.get("model_param_settings", {})
-        new_model_structure_settings = param.get("model_structure_settings", {})
-        self.model_param_settings.update(new_model_param_settings)
-        self.model_structure_settings.update(new_model_structure_settings)
-        if not self.model_structure_settings.get("use_pruner", True):
-            self._pruner = None
-        if not self.model_structure_settings.get("use_dndf", True):
-            self._dndf = None
-        if not self.model_structure_settings.get("use_dndf_pruner", False):
-            self._dndf_pruner = None
-        if self._nan_handler is not None:
-            self._nan_handler.reset()
-        if self._pre_processors:
-            self._pre_processors = {}
-
-    def _select_parameter(self, params, search_with_test_set):
-        scores = []
-        sign = Metrics.sign_dict[self._metric_name]
-        for i, param in enumerate(params):
-            mean, std = self.mean_record[i], self.std_record[i]
-            if len(mean) == 2:
-                train_mean, cv_mean = mean
-                train_std, cv_std = std
-                weighted_mean = 0.1 * train_mean + 0.9 * cv_mean
-                weighted_std = 0.1 * train_std + 0.9 * cv_std
-            else:
-                train_mean, cv_mean, test_mean = mean
-                train_std, cv_std, test_std = std
-                if search_with_test_set:
-                    weighted_mean = 0.05 * train_mean + 0.1 * cv_mean + 0.85 * test_mean
-                    weighted_std = 0.05 * train_std + 0.1 * cv_std + 0.85 * test_std
-                else:
-                    weighted_mean = 0.05 * train_mean + 0.95 * cv_mean
-                    weighted_std = 0.05 * train_std + 0.95 * cv_std
-            scores.append(self._get_score(weighted_mean, weighted_std, sign))
-        scores = np.array(scores, np.float32)
-        scores[np.isnan(scores)] = -np.inf
-        best_idx = np.argmax(scores)
-        return best_idx, params[best_idx]
-
-    def k_fold(self, k=10, data=None, test_rate=0., sample_weights=None, **kwargs):
-        x_1, y_1, x_test_2, y_test_2, names = self._k_series_initialization(
-            k, data, test_rate, kwargs.pop("load_cache", True))
-        n_batch = int(len(x_1) / k)
-        all_idx = list(range(len(x_1)))
-        print_settings = True
-        if sample_weights is not None:
-            self._sample_weights = np.asarray(sample_weights, np.float32)
-        sample_weights_store = self._sample_weights
-        print("Training k-fold with k={} and test_rate={}".format(k, test_rate))
-        for i in range(k):
-            self.reset_all_variables()
-            while True:
-                cv_idx = list(range(i * n_batch, (i + 1) * n_batch))
-                train_idx = [j for j in all_idx if j < i * n_batch or j >= (i + 1) * n_batch]
-                x_cv, y_cv = x_1[cv_idx], y_1[cv_idx]
-                x_train, y_train = x_1[train_idx], y_1[train_idx]
-                if np.allclose(np.unique(y_train), np.unique(y_cv)):
-                    break
-            if sample_weights is not None:
-                self._sample_weights = sample_weights_store[train_idx]
-            else:
-                self._sample_weights = None
-            kwargs["print_settings"] = print_settings
-            kwargs["names"] = names[i]
-            self.data_info["stage"] = 2
-            self.fit(x_train, y_train, x_cv, y_cv, **kwargs)
-            self._k_series_evaluation(i, x_test_2, y_test_2)
-            print_settings = False
-        self._k_series_completion(x_test_2, y_test_2, names, sample_weights_store)
-        return self
-
-    def k_random(self, k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        x_1, y_1, x_test_2, y_test_2, names = self._k_series_initialization(
-            k, data, test_rate, kwargs.pop("load_cache", True))
-        n_cv = int(cv_rate * len(x_1))
-        print_settings = True
-        if sample_weights is not None:
-            self._sample_weights = np.asarray(sample_weights, np.float32)
-        sample_weights_store = self._sample_weights
-        print("Training k-random with k={}, cv_rate={} and test_rate={}".format(k, cv_rate, test_rate))
-        for i in range(k):
-            if self._sess is not None:
-                self.reset_all_variables()
-            while True:
-                all_idx = np.random.permutation(len(x_1))
-                cv_idx, train_idx = all_idx[:n_cv], all_idx[n_cv:]
-                x_cv, y_cv = x_1[cv_idx], y_1[cv_idx]
-                x_train, y_train = x_1[train_idx], y_1[train_idx]
-                y_train_unique, y_cv_unique = np.unique(y_train), np.unique(y_cv)
-                if len(y_train_unique) == len(y_cv_unique) and np.allclose(y_train_unique, y_cv_unique):
-                    break
-            if sample_weights is not None:
-                self._sample_weights = sample_weights_store[train_idx]
-            else:
-                self._sample_weights = None
-            kwargs["print_settings"] = print_settings
-            kwargs["names"] = names[i]
-            self.data_info["stage"] = 2
-            self.fit(x_train, y_train, x_cv, y_cv, **kwargs)
-            self._k_series_evaluation(i, x_test_2, y_test_2)
-            print_settings = False
-        self._k_series_completion(x_test_2, y_test_2, names, sample_weights_store)
-        return self
-
-    def param_search(self, params, search_with_test_set=True, switch_to_best_param=True,
-                     k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        logger = self.param_search_logger
-        self._searching_params = True
-        self._settings_base = {
-            "model_param_settings": deepcopy(self.model_param_settings),
-            "model_structure_settings": deepcopy(self.model_structure_settings)
-        }
-        self.mean_record, self.std_record = [], []
-        self.log_msg("Searching best parameter setting", logging.DEBUG, logger)
-        for i, param in enumerate(params):
-            self.reset_graph(i)
-            self._log_param_msg(i, param)
-            self._update_parameter(param)
-            self.k_random(k, data, cv_rate, test_rate, sample_weights, **kwargs).save()
-            self.mean_record.append(self._k_performances_mean)
-            self.std_record.append(self._k_performances_std)
-        self.log_msg("Search complete", level=logging.DEBUG, logger=logger)
-        best_idx, best_param = self._select_parameter(params, search_with_test_set)
-        self._log_param_msg(-1, best_param)
-        msg = ""
-        for i, (mean, std) in enumerate(zip(self.mean_record, self.std_record)):
-            msg += "  -{} Mean   | ".format(">" if i == best_idx else " ")
-            msg += self._print_metrics(self._metric_name, *mean, only_return=True) + "\n"
-            msg += "  -{}  Std   | ".format(">" if i == best_idx else " ")
-            msg += self._print_metrics(self._metric_name, *std, only_return=True)
-            if i != len(self.mean_record) - 1:
-                msg += "\n" + "-" * 100 + "\n"
-        self.log_block("Generating performances", body=msg, level=logging.DEBUG, logger=logger)
-        if switch_to_best_param:
-            self.reset_graph(-1)
-            self._update_parameter(best_param)
-        self._searching_params = False
-        return self
-
-    def random_search(self, n, grid_params, grid_order="list_first",
-                      search_with_test_set=True, switch_to_best_params=True,
-                      k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        if grid_order == "dict_first":
-            param_types = sorted(grid_params)
-            params_names = [sorted(grid_params[param_type]) for param_type in param_types]
-            params_names_cumsum = np.cumsum([0] + [len(params_name) for params_name in params_names])
-            n_param_base = sum([
-                [np.arange(len(grid_params[param_type][param_name])) for param_name in params_name]
-                for param_type, params_name in zip(param_types, params_names)
-            ], [])
-            params = [
-                {
-                    param_type: {
-                        local_params: grid_params[param_type][local_params][indices[cumsum+j]]
-                        for j, local_params in enumerate(params_names[i])
-                    } for i, (param_type, cumsum) in enumerate(zip(param_types, params_names_cumsum))
-                } for indices in itertools.product(*n_param_base)
-            ]
-        elif grid_order == "list_first":
-            param_types = sorted(grid_params)
-            n_param_base = [
-                np.arange(len(grid_params[param_type]))
-                for param_type in param_types
-            ]
-            params = [
-                {
-                    param_type: grid_params[param_type][indices[i]]
-                    for i, param_type in enumerate(param_types)
-                } for indices in itertools.product(*n_param_base)
-            ]
-        else:
-            raise NotImplementedError("grid_sort_type '{}' not implemented".format(grid_order))
-        if n > 0:
-            params = [params[i] for i in np.random.permutation(len(params))[:n]]
-        return self.param_search(
-            params, search_with_test_set, switch_to_best_params,
-            k, data, cv_rate, test_rate, sample_weights, **kwargs
-        )
-
-    def grid_search(self, grid_params, grid_order="list_first",
-                    search_with_test_set=True, switch_to_best_params=True,
-                    k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        return self.random_search(
-            -1, grid_params, grid_order,
-            search_with_test_set, switch_to_best_params,
-            k, data, cv_rate, test_rate, sample_weights, **kwargs
-        )
-
-    def get_param_by_range(self, param):
-        if isinstance(param, dict):
-            return {key: self.get_param_by_range(value) for key, value in param.items()}
-        dtype, *info = param
-        if not isinstance(dtype, str) and isinstance(dtype, collections.Iterable):
-            local_param_list = []
-            for local_dtype, local_info in zip(dtype, info):
-                local_param_list.append(self._extract_info(local_dtype, local_info))
-            return local_param_list
-        return self._extract_info(dtype, info)
-
-    def range_search(self, n, grid_params, search_with_test_set=True, switch_to_best_params=True,
-                     k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        params = []
-        for _ in range(n):
-            local_params = {
-                param_type: {
-                    param_name: self.get_param_by_range(param_value)
-                    for param_name, param_value in param_values.items()
-                } for param_type, param_values in grid_params.items()
-            }
-            params.append(local_params)
-        return self.param_search(
-            params, search_with_test_set, switch_to_best_params,
-            k, data, cv_rate, test_rate, sample_weights, **kwargs
-        )
-
-    def empirical_search(self, search_with_test_set=True, switch_to_best_params=True, level=3,
-                         k=3, data=None, cv_rate=0.1, test_rate=0., sample_weights=None, **kwargs):
-        grid_params = {
-            "model_structure_settings": [
-                {"use_wide_network": False, "use_pruner": False, "use_dndf_pruner": False},
-                {"use_wide_network": False, "use_pruner": True, "use_dndf_pruner": False},
-                {"use_wide_network": True, "use_pruner": True, "use_dndf_pruner": False},
-            ]
-        }
-        if level >= 2:
-            grid_params["model_structure_settings"] += [
-                {"use_wide_network": True, "use_pruner": True, "use_dndf_pruner": True},
-                {"use_wide_network": True, "use_pruner": False, "use_dndf_pruner": True},
-                {"use_wide_network": True, "use_pruner": False, "use_dndf_pruner": False}
-            ]
-        if level >= 3:
-            grid_params["pre_process_settings"] = [
-                {"reuse_mean_and_std": False}, {"reuse_mean_and_std": True}
-            ]
-        if level >= 4:
-            grid_params["model_param_settings"] = [
-                {"use_batch_norm": False}, {"use_batch_norm": True}
-            ]
-        if level >= 5:
-            grid_params["model_param_settings"] = [
-                {"use_batch_norm": False, "batch_size": 64},
-                {"use_batch_norm": False, "batch_size": 128},
-                {"use_batch_norm": False, "batch_size": 256},
-                {"use_batch_norm": True, "batch_size": 64},
-                {"use_batch_norm": True, "batch_size": 128},
-                {"use_batch_norm": True, "batch_size": 256}
-            ]
-        return self.grid_search(
-            grid_params, "list_first", search_with_test_set, switch_to_best_params,
-            k, data, cv_rate, test_rate, sample_weights, **kwargs
-        )
-
-    # Signatures
-
-    @staticmethod
-    def _print_metrics(metric_name, train_metric=None, cv_metric=None, test_metric=None, only_return=False):
-        raise ValueError
-
-    def _gen_batch(self, generator, n_batch, gen_random_subset=False, one_hot=False):
-        raise ValueError
-
-    def _load_data(self, data=None, numerical_idx=None, file_type="txt", names=("train", "test"),
-                   shuffle=True, test_rate=0.1, stage=3):
-        raise ValueError
-
-    def _handle_unbalance(self, y):
-        raise ValueError
-
-    def _handle_sparsity(self):
-        raise ValueError
-
-    def _evaluate(self, x=None, y=None, x_cv=None, y_cv=None, x_test=None, y_test=None, metric=None):
-        raise ValueError
-
-    def _pop_preprocessor(self, name):
-        raise ValueError
-
-    def init_data_info(self):
-        raise ValueError
-
-    def save(self, run_id=0, path=None):
-        raise ValueError
-
-    def fit(self, x=None, y=None, x_test=None, y_test=None, sample_weights=None, names=("train", "test"),
-            timeit=True, snapshot_ratio=3, print_settings=True, verbose=1):
-        raise ValueError
-
-    def evaluate(self, x=None, y=None, x_cv=None, y_cv=None, x_test=None, y_test=None, metric=None):
-        raise ValueError
-
-
-class DistMeta(type):
-    def __new__(mcs, *args, **kwargs):
-        name_, bases, attr = args[:3]
-        model, dist_mixin = bases
-
-        def __init__(self, name=None, data_info=None, model_param_settings=None, model_structure_settings=None,
-                     pre_process_settings=None, nan_handler_settings=None):
-            dist_mixin.__init__(self)
-            dist_mixin._init_logging(self)
-            model.__init__(
-                self, name, data_info, model_param_settings, model_structure_settings,
-                pre_process_settings, nan_handler_settings
-            )
-
-        @property
-        def model_saving_name(self):
-            return "{0}_{3}{1}{2}".format(
-                self.name, self._name_appendix, self.appendix_extension,
-                "{}_".format(self._search_cursor + 1) if self._searching_params else ""
-            )
-
-        for key, value in locals().items():
-            if str(value).find("function") >= 0 or str(value).find("property") >= 0:
                 attr[key] = value
 
         return type(name_, bases, attr)
