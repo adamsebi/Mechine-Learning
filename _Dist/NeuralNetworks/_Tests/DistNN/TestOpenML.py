@@ -58,9 +58,7 @@ def download_data():
 def main():
     base_params = {
         "data_info": {},
-        "model_param_settings": {},
-        # "model_param_settings": {"n_epoch": 1, "max_epoch": 1},
-        # "model_structure_settings": {"use_wide_network": False, "use_pruner": False}
+        "model_param_settings": {}
     }
     config = tf.ConfigProto()
     config.gpu_options.allow_growth = True
@@ -74,8 +72,6 @@ def main():
         local_params["data_info"]["numerical_idx"] = numerical_idx
         DistAdvanced(**local_params).empirical_search(cv_rate=0.1, test_rate=0.1).k_random(
             K_RANDOM, cv_rate=0.1, test_rate=0.1)
-        # DistAdvanced(**local_params).k_random(K_RANDOM, cv_rate=0.1, test_rate=0.1)
-        # DistAdvanced(**local_params).fit()
 
 
 if __name__ == '__main__':
